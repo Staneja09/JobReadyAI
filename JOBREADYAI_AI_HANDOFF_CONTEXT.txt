@@ -1,0 +1,243 @@
+================================================================================
+PROJECT HANDOFF & AI CONTEXT SPECIFICATION: JobReadyAI (v2.0.0)
+================================================================================
+Purpose of this file:
+This document serves as the complete architectural blueprint, schema reference,
+API contract, and variable map for the "JobReadyAI" full-stack web application.
+When uploaded to an AI assistant, use this specification as the ground truth
+for the existing codebase before writing new features, refactoring, or debugging.
+
+--------------------------------------------------------------------------------
+1. PROJECT OVERVIEW & DEVELOPER ATTRIBUTION
+--------------------------------------------------------------------------------
+- Application Name: JobReadyAI
+- Tagline: Neural Career Readiness & Skill Gap Intelligence Platform
+- Core Functionality:
+  1. Accepts a candidate's Resume (via PDF file upload or raw text) and a Target Job Description.
+  2. Parses single-column and multi-column PDF resumes with zero word loss using an XY-cut gutter detection algorithm.
+  3. Runs deterministic regex skill pre-extraction (180+ canonical tech skills) combined with Groq LLM semantic analysis.
+  4. Calculates a calibrated Readiness Match Score (0-100%), categorizes Matched vs. Missing skills with priority levels, generates an interactive week-by-week Learning Roadmap, and provides Portfolio Project Blueprints.
+- Developer Attribution (Integrated in Navbar & Footer):
+  * Developer Name: Samarth Taneja
+  * Portfolio URL: https://samarth-taneja.netlify.app/
+  * LinkedIn URL: https://www.linkedin.com/in/samarth-taneja-8848a83b7/
+
+--------------------------------------------------------------------------------
+2. COMPLETE DIRECTORY TREE
+--------------------------------------------------------------------------------
+JobReadyAI/
+├── JOBREADYAI_AI_HANDOFF_CONTEXT.txt  <-- (This documentation file)
+├── backend/
+│   ├── .env                           <-- Environment variables (Groq API key, model, port)
+│   ├── requirements.txt               <-- Python backend dependencies
+│   ├── schemas.py                     <-- Pydantic v2 data models & strict JSON contract
+│   ├── pdf_parser.py                  <-- Multi-column XY-cut PDF text & link extractor
+│   ├── ai_engine.py                   <-- Groq LLM client, model auto-discovery & skill analyzer
+│   └── main.py                        <-- FastAPI server, CORS config & REST API endpoints
+└── frontend/
+    ├── index.html                     <-- Entry HTML with Google Fonts (Space Grotesk, Inter, JetBrains Mono)
+    ├── package.json                   <-- React 19, Vite, Tailwind v4, Lucide React
+    ├── vite.config.js                 <-- Vite configuration with @tailwindcss/vite plugin
+    └── src/
+        ├── main.jsx                   <-- React DOM root mount
+        ├── index.css                  <-- Dual-theme Glass Cyberpunk CSS variables & utilities
+        ├── api.js                     <-- Frontend HTTP client & error handling wrapper
+        ├── App.jsx                    <-- Main layout, theme controller, tabs, history & export
+        └── components/
+            ├── UploadForm.jsx         <-- Drag-and-drop PDF uploader, text fallback & JD input
+            ├── ScoreCard.jsx          <-- Radial SVG score gauge, summary & skill gap matrix
+            ├── Roadmap.jsx            <-- Interactive week-by-week learning roadmap with progress tracker
+            └── Projects.jsx           <-- Filterable portfolio project architecture cards
+
+--------------------------------------------------------------------------------
+3. TECH STACK & ENVIRONMENT CONFIGURATION
+--------------------------------------------------------------------------------
+[Backend]
+- Python 3.10+
+- Framework: FastAPI + Uvicorn (ASGI)
+- PDF Extraction: pdfplumber
+- Validation: Pydantic v2
+- AI / LLM SDK: groq (Groq Cloud API)
+- Env Loader: python-dotenv
+- Multipart Forms: python-multipart
+
+[Backend `backend/.env` Variables]
+- GROQ_API_KEY=<Your_Groq_API_Key>
+- GROQ_MODEL=openai/gpt-oss-120b
+- PORT=8000
+
+[Frontend]
+- Framework: React (Vite bundler)
+- Styling: Tailwind CSS v4 (`@tailwindcss/vite`) + Custom CSS Variables in `index.css`
+- Icons: `lucide-react` (Note: LinkedIn icon is implemented as a custom inline SVG because newer `lucide-react` versions removed the `Linkedin` named export).
+- Default Dev Server URL: http://localhost:5173
+- Default Backend Base URL: http://127.0.0.1:8000 (configurable via `VITE_API_BASE_URL`)
+
+--------------------------------------------------------------------------------
+4. DATA SCHEMAS & JSON CONTRACT (`backend/schemas.py`)
+--------------------------------------------------------------------------------
+All AI responses and API outputs strictly conform to these Pydantic models:
+
+1. `SkillItem`:
+   - `name`: str (e.g., "FastAPI", "Kubernetes")
+   - `category`: str (e.g., "Backend", "Cloud & DevOps", "Database", "Frontend", "Core CS")
+   - `importance`: Literal["Critical", "High", "Medium", "Bonus"] (default: "High")
+   - `proficiency_note`: Optional[str] (Context on how it appears in resume or JD)
+
+2. `SkillGap`:
+   - `matched_skills`: List[SkillItem]
+   - `missing_skills`: List[SkillItem]
+   - `domain_alignment_summary`: str
+
+3. `RoadmapWeek`:
+   - `week_number`: int (1 to 12)
+   - `title`: str
+   - `focus_skills`: List[str]
+   - `action_items`: List[str]
+   - `recommended_resources`: List[str]
+   - `deliverable`: str
+   - `estimated_hours`: int (default: 10)
+
+4. `ProjectIdea`:
+   - `title`: str
+   - `difficulty`: Literal["Beginner", "Intermediate", "Advanced"]
+   - `target_missing_skills`: List[str]
+   - `tech_stack`: List[str]
+   - `description`: str
+   - `key_features`: List[str]
+   - `resume_bullet_point`: str (ATS-ready bullet point to copy onto a resume)
+
+5. `AnalysisResponse` (Root API Response Object):
+   - `match_score`: int (0 to 100)
+   - `readiness_level`: Literal["Ready to Apply", "Strong Contender", "Needs Upskilling", "Significant Gap"]
+   - `executive_summary`: str
+   - `ats_optimization_tips`: List[str]
+   - `skill_gap`: SkillGap
+   - `learning_roadmap`: List[RoadmapWeek]
+   - `recommended_projects`: List[ProjectIdea]
+
+6. `JSONAnalysisRequest` (For `/api/analyze-json`):
+   - `resume_text`: str
+   - `job_description`: str
+
+--------------------------------------------------------------------------------
+5. BACKEND MODULE BREAKDOWN
+--------------------------------------------------------------------------------
+A. `backend/pdf_parser.py`
+   - Primary Function: `extract_text_from_pdf(file_bytes: bytes) -> str`
+   - Helper Functions:
+     * `_clean_text(text: str) -> str`: Strips null bytes, Private Use Area (Wingdings/FontAwesome) glyphs, normalizes bullets and ligatures.
+     * `_detect_column_gutter(words: list, page_width: float) -> Optional[float]`: Uses an XY-cut vertical projection histogram in the central 28%–72% of the page to detect two-column layouts vs. single-column layouts.
+     * `_reconstruct_lines_from_words(words: list, y_tolerance: float = 3.5) -> str`: Groups words by vertical baseline and sorts left-to-right.
+     * `_extract_page_links(page) -> List[str]`: Extracts embedded PDF annotation URIs (GitHub, LinkedIn, Portfolio links) so hidden hyperlinks are preserved.
+   - Safeguard: Includes a zero-word-loss verification check comparing XY-cut output against `page.extract_text(layout=False)`.
+
+B. `backend/ai_engine.py`
+   - Primary Function: `analyze_resume_with_ai(resume_text: str, job_description: str) -> AnalysisResponse`
+   - Key Internal Functions & Constants:
+     * `CANONICAL_SKILLS`: Dictionary of 180+ skills mapped to regex patterns and categories.
+     * `_pre_extract_skills(resume_text: str, jd_text: str) -> Dict`: Deterministic regex scan that finds exact skill overlaps and gaps before calling the LLM.
+     * `_resolve_active_groq_model(client: Groq) -> str`: Dynamically queries `client.models.list()` at runtime and picks from `PREFERRED_MODELS` (`openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b`, etc.). This prevents crashes when Groq deprecates older model IDs.
+     * `_extract_json_payload(raw_text: str) -> dict`: Strips `<think>...</think>` reasoning tags and markdown code fences to isolate valid JSON.
+     * `_calibrate_and_validate_response(raw_dict: dict, pre_analysis: dict) -> AnalysisResponse`: Self-healing validator that guarantees valid Pydantic fields, merges missed deterministic skills, and calibrates `match_score` and `readiness_level` thresholds:
+       - 80-100 -> "Ready to Apply"
+       - 60-79  -> "Strong Contender"
+       - 40-59  -> "Needs Upskilling"
+       - 0-39   -> "Significant Gap"
+
+C. `backend/main.py`
+   - FastAPI App instance: `app = FastAPI(title="JobReadyAI API", version="2.0.0")`
+   - CORS Middleware: Allows `*` origins, methods, and headers for local/cloud frontend communication.
+   - REST Endpoints:
+     1. `GET /` -> Service status & metadata.
+     2. `GET /api/health` -> Returns `{ "status": "ok", "groq_api_configured": bool, "configured_model": str }`.
+     3. `POST /api/parse-resume-pdf` -> Multipart form (`resume_file: UploadFile`). Returns `{ "filename", "character_count", "word_count", "extracted_text" }`.
+     4. `POST /api/analyze` -> Multipart form (`job_description: str = Form(...)`, `resume_file: Optional[UploadFile] = File(None)`, `resume_text: Optional[str] = Form(None)`). Combines PDF text + fallback text and returns `AnalysisResponse`.
+     5. `POST /api/analyze-json` -> JSON body (`JSONAnalysisRequest`). Returns `AnalysisResponse`.
+
+--------------------------------------------------------------------------------
+6. FRONTEND MODULE & STATE BREAKDOWN
+--------------------------------------------------------------------------------
+A. `frontend/src/index.css`
+   - Defines dual-theme CSS variables under `:root` / `.theme-dark` (Cyberpunk Obsidian `#060913`, Neon Cyan `#00f2fe`, Electric Violet `#8b5cf6`, Emerald `#10b981`) and `.theme-light` (Frosted Alabaster `#f4f7fb`, Deep Cyan `#0284c7`, Indigo `#6366f1`).
+   - Key Custom Utility Classes:
+     * `.glass-panel`: Frosted glass card with `backdrop-filter: blur(16px)` and neon border glow.
+     * `.glass-panel-interactive`: Hover lift + border highlight.
+     * `.cyber-grid-bg`: Subtle background perspective grid.
+     * `.btn-cyber-primary`: Gradient CTA button with hover shimmer.
+
+B. `frontend/src/api.js`
+   - `API_BASE_URL`: `import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000"`
+   - Exported Functions:
+     * `checkBackendHealth()`: Calls `GET /api/health`.
+     * `parseResumePdfPreview(pdfFile)`: Calls `POST /api/parse-resume-pdf`.
+     * `analyzeJobReadiness({ resumeFile, resumeText, jobDescription })`: Sends `FormData` to `POST /api/analyze`.
+
+C. `frontend/src/App.jsx`
+   - Master State Variables:
+     * `theme`: `"dark"` | `"light"` (persisted in `localStorage` under `"jobready_theme"`).
+     * `analysisData`: `null` or `AnalysisResponse` object from backend.
+     * `isLoading`: `boolean`
+     * `error`: `string | null`
+     * `backendStatus`: `{ online: boolean, groqConfigured: boolean, model: string }`
+     * `activeTab`: `"overview"` | `"roadmap"` | `"projects"`
+     * `scanHistory`: Array of last 5 scans saved in `localStorage` under `"jobready_scan_history"`.
+   - Key Functions:
+     * `handleRunAnalysis({ resumeFile, resumeText, jobDescription })`
+     * `handleExportReport()`: Generates and downloads a `.md` Markdown report of the full analysis.
+   - Custom SVG Component:
+     * `LinkedInIcon`: Custom inline SVG component used in Navbar and Footer.
+
+D. `frontend/src/components/UploadForm.jsx`
+   - Props: `{ onAnalyze, isLoading, theme }`
+   - State:
+     * `inputMode`: `"pdf"` | `"text"`
+     * `resumeFile`: `File | null`
+     * `resumeText`: `string`
+     * `jobDescription`: `string`
+     * `pdfPreviewInfo`: `{ wordCount, charCount, previewText } | null`
+   - Features: Drag-and-drop PDF zone, live PDF text extraction preview button, built-in demo preset loader, character counters, and validation.
+
+E. `frontend/src/components/ScoreCard.jsx`
+   - Props: `{ data, theme }` (where `data` is `AnalysisResponse`)
+   - Renders:
+     * Animated SVG circular gauge (`match_score` 0-100%) with dynamic color coding.
+     * `readiness_level` badge & `executive_summary`.
+     * `skill_gap.matched_skills` and `skill_gap.missing_skills` with category tags, importance badges (`Critical`, `High`, `Medium`, `Bonus`), and `proficiency_note` tooltips.
+     * `ats_optimization_tips` checklist.
+
+F. `frontend/src/components/Roadmap.jsx`
+   - Props: `{ roadmap, theme }` (where `roadmap` is `List[RoadmapWeek]`)
+   - State:
+     * `completedWeeks`: `Record<number, boolean>` (tracks user checkoffs)
+     * `expandedWeek`: `number | null`
+   - Renders: Overall completion progress bar, total estimated hours, week cards with `focus_skills`, `action_items`, `recommended_resources`, and `deliverable`.
+
+G. `frontend/src/components/Projects.jsx`
+   - Props: `{ projects, theme }` (where `projects` is `List[ProjectIdea]`)
+   - State:
+     * `selectedDifficulty`: `"All"` | `"Beginner"` | `"Intermediate"` | `"Advanced"`
+     * `copiedIndex`: `number | null`
+   - Renders: Project blueprint cards with `target_missing_skills`, `tech_stack` pills, `key_features`, and one-click copy for `resume_bullet_point`.
+
+--------------------------------------------------------------------------------
+7. CRITICAL TECHNICAL NOTES FOR FUTURE AI ASSISTANTS
+--------------------------------------------------------------------------------
+1. NEVER hardcode deprecated Groq model IDs like `llama3-70b-8192`, `llama-3.3-70b-versatile`, or `mixtral-8x7b-32768` without fallback. Always retain `_resolve_active_groq_model()` in `backend/ai_engine.py` which queries `client.models.list()` dynamically.
+2. NEVER import `Linkedin` from `lucide-react` (`import { Linkedin } from 'lucide-react'`). Newer versions of `lucide-react` removed brand icons, causing a fatal Vite syntax error. Always use the inline `<LinkedInIcon />` SVG component in `App.jsx`.
+3. When adding new fields to the AI output, update:
+   - `backend/schemas.py` (Pydantic model)
+   - `backend/ai_engine.py` (System prompt JSON schema + `_calibrate_and_validate_response` fallback defaults)
+   - The corresponding React component in `frontend/src/components/`.
+
+--------------------------------------------------------------------------------
+8. HOW TO RUN LOCALLY
+--------------------------------------------------------------------------------
+Terminal 1 (Backend):
+  cd backend
+  python -m uvicorn main:app --reload --port 8000
+
+Terminal 2 (Frontend):
+  cd frontend
+  npm run dev
+================================================================================
