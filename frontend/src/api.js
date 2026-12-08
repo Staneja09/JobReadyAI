@@ -3,22 +3,35 @@
  * Connects React Cyberpunk UI to Python FastAPI + Groq Backend
  */
 
-const API_BASE_URLS = [
-  import.meta.env.VITE_API_URL,
-  "http://127.0.0.1:8000",
-  "http://localhost:8000",
-].filter(Boolean);
+const PROD_RENDER_URL = "https://jobreadyai-backend-4zrm.onrender.com";
+
+const API_BASE_URLS = import.meta.env.DEV
+  ? [
+      import.meta.env.VITE_API_URL,
+      import.meta.env.VITE_API_BASE_URL,
+      "http://127.0.0.1:8000",
+      "http://localhost:8000",
+      PROD_RENDER_URL,
+    ].filter(Boolean)
+  : [
+      import.meta.env.VITE_API_URL,
+      import.meta.env.VITE_API_BASE_URL,
+      PROD_RENDER_URL,
+      "http://127.0.0.1:8000",
+      "http://localhost:8000",
+    ].filter(Boolean);
 
 /**
- * Helper that tries primary backend URL and falls back between 127.0.0.1 and localhost
+ * Helper that tries primary backend URL and falls back between endpoints
  */
 async function fetchWithFallback(endpoint, options = {}) {
   let lastError = null;
 
   for (const baseUrl of API_BASE_URLS) {
     try {
-      const response = await fetch(`${baseUrl}${endpoint}`, options);
-      return response;
+      const cleanBase = baseUrl.replace(/\/+$/, "");
+      const response = await fetch(`${cleanBase}${endpoint}`, options);
+      if (response) return response;
     } catch (err) {
       lastError = err;
     }
@@ -26,7 +39,7 @@ async function fetchWithFallback(endpoint, options = {}) {
 
   throw new Error(
     lastError?.message ||
-      "Cannot connect to JobReadyAI Backend. Please ensure the Python FastAPI server is running on port 8000."
+      "Cannot connect to JobReadyAI Backend. Please ensure the backend service is running."
   );
 }
 
@@ -127,9 +140,9 @@ export async function checkServerHealth() {
     }
     const data = await response.json();
     return {
-      online: data.status === "healthy",
+      online: data.status === "healthy" || data.status === "ok",
       status: data.status,
-      models: data.available_models || [],
+      models: data.available_models || (data.configured_model ? [data.configured_model] : []),
     };
   } catch {
     return { online: false, status: "offline", models: [] };
